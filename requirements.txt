@@ -9,3 +9,4 @@ xlsxwriter==3.1.9
 Jinja2==3.1.4
 click==8.1.7
 python-dotenv==1.0.0
+llama-cpp-python==0.2.90
