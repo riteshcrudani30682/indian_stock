@@ -9,6 +9,18 @@ import base64
 from io import BytesIO
 import datetime
 import numpy as np
+import os
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Try to import LLM advisor
+try:
+    from llm_advisor import OllamaStockAdvisor, check_ollama_setup
+    LLM_AVAILABLE = True
+except ImportError:
+    LLM_AVAILABLE = False
 
 # Page config
 st.set_page_config(
@@ -105,8 +117,43 @@ This application provides technical analysis for major Indian stocks using vario
 # Initialize the analyzer
 analyzer = IndianStockAnalyzer()
 
+# Initialize LLM Advisor
+llm_enabled = os.getenv('ENABLE_LLM_FEATURES', 'true').lower() == 'true'
+llm_advisor = None
+ollama_status = None
+
+if LLM_AVAILABLE and llm_enabled:
+    ollama_status = check_ollama_setup()
+    if ollama_status['connected']:
+        try:
+            llm_advisor = OllamaStockAdvisor()
+        except Exception as e:
+            st.sidebar.warning(f"LLM initialization failed: {str(e)}")
+
 # Sidebar for stock selection and timeframe
 st.sidebar.header("Settings")
+
+# LLM Status in sidebar
+if LLM_AVAILABLE and llm_enabled:
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("AI Assistant Status")
+    if ollama_status and ollama_status['connected']:
+        st.sidebar.success("Ollama Connected")
+        if ollama_status['models']:
+            st.sidebar.info(f"Model: {os.getenv('OLLAMA_MODEL', 'llama3.2')}")
+            with st.sidebar.expander("Available Models"):
+                for model in ollama_status['models']:
+                    st.sidebar.text(f"• {model}")
+    else:
+        st.sidebar.error("Ollama Not Connected")
+        st.sidebar.caption("Start Ollama server: `ollama serve`")
+elif LLM_AVAILABLE and not llm_enabled:
+    st.sidebar.info("AI Features Disabled")
+    st.sidebar.caption("Enable in .env file")
+else:
+    st.sidebar.warning("AI Features Not Available")
+    st.sidebar.caption("Install: `pip install ollama`")
+st.sidebar.markdown("---")
 
 # Group stocks by sector
 sectors = {
@@ -211,7 +258,10 @@ if df is not None and not df.empty:
     df = analyzer.generate_signals(df)
 
     # Create tabs for different views
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 Price & Signals", "📊 Technical Indicators", "📑 Data Table", "💾 Export Data", "Sector Performance"])
+    if llm_advisor:
+        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(["📈 Price & Signals", "📊 Technical Indicators", "🤖 AI Insights", "📑 Data Table", "💾 Export Data", "Sector Performance"])
+    else:
+        tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 Price & Signals", "📊 Technical Indicators", "📑 Data Table", "💾 Export Data", "Sector Performance"])
 
     with tab1:
         # Create the main price chart with signals
@@ -326,11 +376,98 @@ if df is not None and not df.empty:
 
         fig2.update_layout(height=600)
         st.plotly_chart(fig2, use_container_width=True)
-        
+
         # Add download button for technical indicators chart
         st.markdown(export_chart_as_html(fig2, f"{selected_stock}_indicators.html"), unsafe_allow_html=True)
 
-    with tab3:
+    # AI Insights Tab
+    if llm_advisor:
+        with tab3:
+            st.header("AI-Powered Stock Analysis")
+            st.markdown("Get intelligent insights powered by local LLM running on your machine")
+
+            # Prepare stock data for AI analysis
+            latest_data = df.iloc[-1]
+            stock_data = {
+                'symbol': selected_stock.replace('.NS', ''),
+                'current_price': latest_data['Close'],
+                'rsi': latest_data['RSI'],
+                'macd': latest_data['MACD'],
+                'signal': latest_data['Signal'],
+                'change_percent': ((latest_data['Close']/df.iloc[-2]['Close'])-1)*100,
+                'volume': latest_data['Volume'],
+                'bollinger': 'Middle Band' if latest_data['BB_Lower'] < latest_data['Close'] < latest_data['BB_Upper'] else 'Upper Band' if latest_data['Close'] >= latest_data['BB_Upper'] else 'Lower Band'
+            }
+
+            # Create analysis sections
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.subheader("Overall Stock Analysis")
+                with st.spinner("AI is analyzing the stock..."):
+                    try:
+                        analysis = llm_advisor.analyze_stock(stock_data)
+                        st.markdown(f"**AI Analysis:**\n\n{analysis}")
+                    except Exception as e:
+                        st.error(f"Error generating analysis: {str(e)}")
+
+            with col2:
+                st.subheader("Trading Recommendation")
+                with st.spinner("AI is generating recommendation..."):
+                    try:
+                        recommendation = llm_advisor.get_trading_recommendation(stock_data)
+                        st.markdown(f"**AI Recommendation:**\n\n{recommendation}")
+                    except Exception as e:
+                        st.error(f"Error generating recommendation: {str(e)}")
+
+            st.markdown("---")
+
+            # Technical Indicators Explanation
+            st.subheader("Understanding Technical Indicators")
+            with st.expander("Get AI Explanation of Current Indicators", expanded=False):
+                if st.button("Explain Indicators", key="explain_indicators"):
+                    with st.spinner("AI is explaining the indicators..."):
+                        try:
+                            indicators = {
+                                'symbol': selected_stock.replace('.NS', ''),
+                                'rsi': latest_data['RSI'],
+                                'macd': latest_data['MACD'],
+                                'bollinger': stock_data['bollinger']
+                            }
+                            explanation = llm_advisor.explain_indicators(indicators)
+                            st.markdown(explanation)
+                        except Exception as e:
+                            st.error(f"Error explaining indicators: {str(e)}")
+
+            st.markdown("---")
+
+            # Natural Language Q&A
+            st.subheader("Ask AI About This Stock")
+            user_question = st.text_input(
+                "Ask any question about this stock or market analysis:",
+                placeholder="e.g., What factors should I consider before investing in this stock?"
+            )
+
+            if st.button("Get AI Answer", key="ask_ai"):
+                if user_question:
+                    with st.spinner("AI is thinking..."):
+                        try:
+                            context = {
+                                'stock': selected_stock.replace('.NS', ''),
+                                'current_data': stock_data,
+                                'timeframe': timeframe
+                            }
+                            answer = llm_advisor.answer_question(user_question, context)
+                            st.markdown(f"**AI Answer:**\n\n{answer}")
+                        except Exception as e:
+                            st.error(f"Error answering question: {str(e)}")
+                else:
+                    st.warning("Please enter a question first")
+
+            st.markdown("---")
+            st.caption("AI-powered insights are generated using Ollama running locally on your machine. Analysis is based on technical indicators and historical data.")
+
+    with tab4 if llm_advisor else tab3:
         # Data table with latest records
         df_display = df.tail(50).sort_index(ascending=False)[
             ['Open', 'High', 'Low', 'Close', 'Volume', 'RSI', 'MACD', 'Signal']
@@ -346,8 +483,8 @@ if df is not None and not df.empty:
         df_display['MACD'] = df_display['MACD'].apply(lambda x: f'{x:.2f}')
         
         st.dataframe(df_display)
-    
-    with tab4:
+
+    with tab5 if llm_advisor else tab4:
         st.header("Export Options")
         
         # Create export section with columns
@@ -402,7 +539,7 @@ if df is not None and not df.empty:
             st.markdown("### Technical Indicators")
             st.markdown(export_chart_as_html(fig2, f"{selected_stock}_indicators_chart.html"), unsafe_allow_html=True)
 
-    with tab5:
+    with tab6 if llm_advisor else tab5:
         st.header("Sector Performance Analysis")
         
         # Add interactive filters in sidebar
@@ -673,6 +810,29 @@ if df is not None and not df.empty:
                         "application/vnd.ms-excel",
                         key='download-excel'
                     )
+
+                # AI Market Summary (if available)
+                if llm_advisor:
+                    st.markdown("---")
+                    st.header("AI Market Summary")
+                    if st.button("Generate AI Market Summary", key="market_summary"):
+                        with st.spinner("AI is analyzing market sectors..."):
+                            try:
+                                # Prepare sector data for AI
+                                sector_summary_data = []
+                                for sector_name, metrics in filtered_sectors.items():
+                                    sector_summary_data.append({
+                                        'sector': sector_name,
+                                        'avg_return': metrics['avg_return'],
+                                        'volatility': metrics['avg_volatility'],
+                                        'strength': metrics['avg_strength'],
+                                        'stocks_analyzed': metrics['stocks_analyzed']
+                                    })
+
+                                summary = llm_advisor.generate_market_summary(sector_summary_data)
+                                st.markdown(f"**AI Market Analysis:**\n\n{summary}")
+                            except Exception as e:
+                                st.error(f"Error generating market summary: {str(e)}")
 
 else:
     st.error("Unable to fetch data for the selected stock. Please try another stock or timeframe.")
